@@ -80,6 +80,9 @@ def check_config():
 
 check_config()
 
+# Bot API не отдаёт файлы больше 20 МБ на скачивание
+MAX_FILE_SIZE = 20 * 1024 * 1024
+
 # Инициализация
 bot = Bot(token=CONFIG["TOKEN"])
 dp = Dispatcher()
@@ -215,6 +218,10 @@ async def handle_files(message: types.Message):
         else:
             file = message.document
             ext = Path(file.file_name or "file.bin").suffix
+
+        if file.file_size and file.file_size > MAX_FILE_SIZE:
+            await message.reply("❌ Файл больше 20 МБ — Telegram не даёт скачать такой файл боту.")
+            return
 
         file_path = Path(f"/tmp/{file.file_id}{ext}")
         file_path.parent.mkdir(exist_ok=True, parents=True)
