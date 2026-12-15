@@ -3,6 +3,7 @@ import asyncio
 import logging
 import html
 import tempfile
+import re
 from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -61,6 +62,11 @@ CONFIG = {
     },
     "ALLOWED_USERS": [
         int(uid) for uid in os.getenv("ALLOWED_USERS", "").split(",") if uid.strip().isdigit()
+    ],
+    "ALLOWED_RECIPIENTS": [
+        addr.strip().lower()
+        for addr in os.getenv("ALLOWED_RECIPIENTS", "").split(",")
+        if addr.strip()
     ],
     "RATE_LIMIT": {
         "MESSAGES": 3,
@@ -124,10 +130,10 @@ def one_line(text: str | None) -> str:
     return " ".join((text or "").split())
 
 
-def create_email_template(sender: SenderInfo, content: str, is_file: bool = False) -> MIMEMultipart:
+def create_email_template(sender: SenderInfo, content: str, is_file: bool = False, recipient: str | None = None) -> MIMEMultipart:
     message = MIMEMultipart()
     message["From"] = f'Telegram Bot <{CONFIG["SMTP"]["USER"]}>'
-    message["To"] = CONFIG["SMTP"]["RECEIVER"]
+    message["To"] = recipient or CONFIG["SMTP"]["RECEIVER"]
     message["Date"] = formatdate(localtime=True)
 
     safe_name = html.escape(sender["name"] or "")
@@ -189,6 +195,120 @@ async def send_email(subject: str, message: MIMEMultipart, attachment_path: str 
         raise
 
 
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+
+
+class FileTooLarge(Exception):
+    """Файл превышает лимит Bot API на скачивание."""
+
+
+def parse_mail_command(text: str) -> tuple[str | None, str]:
+    """/mail addr [text] (или /mail@bot ...) -> (addr, text)."""
+    parts = (text or "").split(maxsplit=2)
+    if not parts or not (parts[0] == "/mail" or parts[0].startswith("/mail@")):
+        return None, ""
+    recipient = parts[1] if len(parts) > 1 else None
+    body = parts[2] if len(parts) > 2 else ""
+    return recipient, body
+
+
+def is_valid_recipient(addr: str | None) -> bool:
+    return bool(addr) and len(addr) <= 254 and bool(EMAIL_RE.fullmatch(addr))
+
+
+def is_allowed_recipient(addr: str) -> bool:
+    """Если ALLOWED_RECIPIENTS пуст — разрешены любые валидные адреса."""
+    allowed = CONFIG["ALLOWED_RECIPIENTS"]
+    return not allowed or addr.lower() in allowed
+
+
+async def email_text(sender: SenderInfo, text: str, recipient: str) -> None:
+    email = create_email_template(sender, text, recipient=recipient)
+    await send_email(
+        subject=f"💬 Сообщение от {one_line(sender['name'])}",
+        message=email
+    )
+
+
+async def email_file(src_message: types.Message, sender: SenderInfo, recipient: str) -> None:
+    if src_message.content_type == "photo":
+        file = src_message.photo[-1]
+        ext = ".jpg"
+    elif src_message.content_type == "document":
+        file = src_message.document
+        ext = Path(file.file_name or "file.bin").suffix
+    else:
+        raise ValueError("Unsupported content type for file sending")
+
+    if file.file_size and file.file_size > MAX_FILE_SIZE:
+        raise FileTooLarge()
+
+    file_path = Path(tempfile.gettempdir()) / f"{file.file_id}{ext}"
+    file_path.parent.mkdir(exist_ok=True, parents=True)
+    try:
+        await bot.download(file, destination=file_path)
+        email = create_email_template(sender, file_path.name, is_file=True, recipient=recipient)
+        await send_email(
+            subject=f"📎 Файл от {one_line(sender['name'])}",
+            message=email,
+            attachment_path=str(file_path)
+        )
+    finally:
+        with suppress(Exception):
+            if file_path.exists():
+                file_path.unlink()
+
+
+@dp.message(security_filter, F.text.regexp(r"^/mail(?:@\w+)?(?:\s|$)"))
+async def handle_mail(message: types.Message):
+    sender = {
+        "name": message.from_user.full_name,
+        "username": message.from_user.username
+    }
+
+    recipient, body = parse_mail_command(message.text or "")
+    if not is_valid_recipient(recipient):
+        await message.reply("❌ Укажите корректный адрес: /mail адрес@example.com [текст]")
+        return
+    if not is_allowed_recipient(recipient):
+        await message.reply("❌ Этот адрес не входит в список разрешённых (ALLOWED_RECIPIENTS).")
+        return
+    if not await is_allowed_to_send(message.from_user.id):
+        await message.reply("🚫 Слишком много сообщений. Попробуйте позже.")
+        return
+
+    src = message.reply_to_message
+    if src is None:
+        if not body:
+            await message.reply(
+                "❌ Напишите текст после адреса или ответьте командой /mail "
+                "на сообщение с текстом или файлом."
+            )
+            return
+        try:
+            await email_text(sender, body, recipient)
+            await message.reply(f"✅ Сообщение отправлено на {recipient}!")
+        except Exception as e:
+            logger.error(f"Mail command error: {e}", exc_info=True)
+            await message.reply("❌ Не удалось отправить сообщение")
+        return
+
+    try:
+        if src.content_type == "text":
+            await email_text(sender, src.text or "", recipient)
+            await message.reply(f"✅ Сообщение отправлено на {recipient}!")
+        elif src.content_type in ("photo", "document"):
+            await email_file(src, sender, recipient)
+            await message.reply(f"✅ Файл отправлен на {recipient}!")
+        else:
+            await message.reply("⚠️ Поддерживаются только текст, фото и документы.")
+    except FileTooLarge:
+        await message.reply("❌ Файл больше 20 МБ — Telegram не даёт скачать такой файл боту.")
+    except Exception as e:
+        logger.error(f"Mail command error: {e}", exc_info=True)
+        await message.reply("❌ Не удалось отправить сообщение")
+
+
 @dp.message(security_filter, F.content_type == "text")
 async def handle_text(message: types.Message):
     sender = {
@@ -200,13 +320,8 @@ async def handle_text(message: types.Message):
         await message.reply("🚫 Слишком много сообщений. Попробуйте позже.")
         return
 
-    email = create_email_template(sender, message.text)
-
     try:
-        await send_email(
-            subject=f"💬 Сообщение от {one_line(sender['name'])}",
-            message=email
-        )
+        await email_text(sender, message.text, CONFIG["SMTP"]["RECEIVER"])
         await message.reply("✅ Сообщение отправлено на email!")
     except Exception as e:
         logger.error(f"Text handling error: {e}", exc_info=True)
@@ -224,44 +339,14 @@ async def handle_files(message: types.Message):
         await message.reply("🚫 Слишком много сообщений. Попробуйте позже.")
         return
 
-    file_path = None
     try:
-        if message.content_type == "photo":
-            file = message.photo[-1]
-            ext = ".jpg"
-        else:
-            file = message.document
-            ext = Path(file.file_name or "file.bin").suffix
-
-        if file.file_size and file.file_size > MAX_FILE_SIZE:
-            await message.reply("❌ Файл больше 20 МБ — Telegram не даёт скачать такой файл боту.")
-            return
-
-        file_path = Path(tempfile.gettempdir()) / f"{file.file_id}{ext}"
-        file_path.parent.mkdir(exist_ok=True, parents=True)
-
-        await bot.download(file, destination=file_path)
-
-        email = create_email_template(
-            sender,
-            file_path.name,
-            is_file=True
-        )
-
-        await send_email(
-            subject=f"📎 Файл от {one_line(sender['name'])}",
-            message=email,
-            attachment_path=str(file_path)
-        )
-
+        await email_file(message, sender, CONFIG["SMTP"]["RECEIVER"])
         await message.reply("✅ Файл успешно отправлен на email!")
+    except FileTooLarge:
+        await message.reply("❌ Файл больше 20 МБ — Telegram не даёт скачать такой файл боту.")
     except Exception as e:
         logger.error(f"File handling error: {e}", exc_info=True)
         await message.reply("❌ Произошла ошибка при отправке файла")
-    finally:
-        with suppress(Exception):
-            if file_path and file_path.exists():
-                file_path.unlink()
 
 
 @dp.message(security_filter)

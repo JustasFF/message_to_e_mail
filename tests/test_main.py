@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+import types
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -12,6 +13,7 @@ os.environ["EMAIL_USER"] = "bot@example.com"
 os.environ["EMAIL_PASSWORD"] = "test-password"
 os.environ["EMAIL_RECEIVER"] = "to@example.com"
 os.environ["ALLOWED_USERS"] = "111"
+os.environ["ALLOWED_RECIPIENTS"] = ""
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -72,3 +74,98 @@ def test_rate_limit(monkeypatch):
         assert await main.is_allowed_to_send(1) is True
 
     asyncio.run(scenario())
+
+
+def test_parse_mail_command():
+    assert main.parse_mail_command("/mail a@b.co") == ("a@b.co", "")
+    assert main.parse_mail_command("/mail a@b.co hello\nworld") == ("a@b.co", "hello\nworld")
+    assert main.parse_mail_command("/mail@mybot a@b.co hi") == ("a@b.co", "hi")
+    assert main.parse_mail_command("/mail") == (None, "")
+    assert main.parse_mail_command("просто текст") == (None, "")
+
+
+def test_recipient_validation():
+    assert main.is_valid_recipient("user.name+tag@example.co.uk")
+    assert not main.is_valid_recipient("bad@")
+    assert not main.is_valid_recipient("a@b.co\nBcc: x@y.co")
+    assert not main.is_valid_recipient(None)
+
+
+def test_template_recipient_override():
+    sender = {"name": "T", "username": "t"}
+    assert main.create_email_template(sender, "hi", recipient="other@example.com")["To"] == "other@example.com"
+    assert main.create_email_template(sender, "hi")["To"] == "to@example.com"
+
+
+def test_allowed_recipient_list(monkeypatch):
+    monkeypatch.setitem(main.CONFIG, "ALLOWED_RECIPIENTS", ["ok@example.com"])
+    assert main.is_allowed_recipient("ok@example.com")
+    assert main.is_allowed_recipient("OK@example.com")
+    assert not main.is_allowed_recipient("other@example.com")
+    monkeypatch.setitem(main.CONFIG, "ALLOWED_RECIPIENTS", [])
+    assert main.is_allowed_recipient("any@example.com")
+
+
+class FakeMessage:
+    def __init__(self, text, from_user, reply_to_message=None, content_type="text"):
+        self.text = text
+        self.from_user = from_user
+        self.reply_to_message = reply_to_message
+        self.content_type = content_type
+        self.replies = []
+
+    async def reply(self, text):
+        self.replies.append(text)
+
+
+def fake_sender():
+    return types.SimpleNamespace(full_name="Tester", username="tester", id=111)
+
+
+def test_handle_mail_sends_to_manual_recipient(monkeypatch):
+    sent = []
+    async def fake_send(subject, message, attachment_path=None):
+        sent.append((subject, message))
+    monkeypatch.setattr(main, "send_email", fake_send)
+    monkeypatch.setattr(main, "user_message_log", {})
+
+    msg = FakeMessage("/mail other@example.com Привет из теста", fake_sender())
+    asyncio.run(main.handle_mail(msg))
+
+    assert len(sent) == 1
+    assert sent[0][1]["To"] == "other@example.com"
+    body = sent[0][1].get_payload()[0].get_payload(decode=True).decode("utf-8")
+    assert "Привет из теста" in body
+    assert "other@example.com" in msg.replies[-1]
+
+
+def test_handle_mail_reply_to_text_message(monkeypatch):
+    sent = []
+    async def fake_send(subject, message, attachment_path=None):
+        sent.append(message)
+    monkeypatch.setattr(main, "send_email", fake_send)
+    monkeypatch.setattr(main, "user_message_log", {})
+
+    original = FakeMessage("Текст из reply", fake_sender())
+    command = FakeMessage("/mail other@example.com", fake_sender(), reply_to_message=original)
+    asyncio.run(main.handle_mail(command))
+
+    assert len(sent) == 1 and sent[0]["To"] == "other@example.com"
+    body = sent[0].get_payload()[0].get_payload(decode=True).decode("utf-8")
+    assert "Текст из reply" in body
+
+
+def test_handle_mail_rejects_bad_and_not_allowed(monkeypatch, ):
+    async def fake_send(*a, **k):
+        raise AssertionError("send_email must not be called")
+    monkeypatch.setattr(main, "send_email", fake_send)
+    monkeypatch.setattr(main, "user_message_log", {})
+
+    bad = FakeMessage("/mail not-an-email текст", fake_sender())
+    asyncio.run(main.handle_mail(bad))
+    assert "корректный адрес" in bad.replies[-1]
+
+    monkeypatch.setitem(main.CONFIG, "ALLOWED_RECIPIENTS", ["only@example.com"])
+    blocked = FakeMessage("/mail other@example.com текст", fake_sender())
+    asyncio.run(main.handle_mail(blocked))
+    assert "ALLOWED_RECIPIENTS" in blocked.replies[-1]
