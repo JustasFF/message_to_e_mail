@@ -54,7 +54,7 @@ CONFIG = {
     "TOKEN": os.getenv("TELEGRAM_BOT_TOKEN"),
     "SMTP": {
         "SERVER": os.getenv("SMTP_SERVER"),
-        "PORT": int(os.getenv("SMTP_PORT", 465)),
+        "PORT": int(os.getenv("SMTP_PORT") or 465),
         "USER": os.getenv("EMAIL_USER"),
         "PASSWORD": os.getenv("EMAIL_PASSWORD"),
         "RECEIVER": os.getenv("EMAIL_RECEIVER")
