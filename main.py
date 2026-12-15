@@ -167,7 +167,8 @@ async def send_email(subject: str, message: MIMEMultipart, attachment_path: str 
         async with aiosmtplib.SMTP(
             hostname=CONFIG["SMTP"]["SERVER"],
             port=CONFIG["SMTP"]["PORT"],
-            use_tls=True
+            use_tls=True,
+            timeout=30
         ) as smtp:
             await smtp.login(CONFIG["SMTP"]["USER"], CONFIG["SMTP"]["PASSWORD"])
             await smtp.send_message(message)
