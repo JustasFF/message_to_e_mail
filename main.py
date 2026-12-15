@@ -170,14 +170,15 @@ def create_email_template(sender: SenderInfo, content: str, is_file: bool = Fals
     return message
 
 
-async def send_email(subject: str, message: MIMEMultipart, attachment_path: str = None):
+async def send_email(subject: str, message: MIMEMultipart, attachment_path: str = None, attachment_name: str | None = None):
     message["Subject"] = subject
     if attachment_path:
+        filename = attachment_name or Path(attachment_path).name
         with open(attachment_path, "rb") as f:
             part = MIMEBase("application", "octet-stream")
             part.set_payload(f.read())
             encoders.encode_base64(part)
-            part.add_header("Content-Disposition", f"attachment; filename={Path(attachment_path).name}")
+            part.add_header("Content-Disposition", "attachment", filename=filename)
             message.attach(part)
 
     try:
@@ -230,28 +231,40 @@ async def email_text(sender: SenderInfo, text: str, recipient: str) -> None:
     )
 
 
+def safe_attachment_name(file_name: str | None, default: str = "file.bin") -> str:
+    """Оставить от имени файла только безопасное базовое имя."""
+    name = (file_name or "").replace("\\", "/").split("/")[-1]
+    name = "".join(ch for ch in name if ch.isprintable() and ch not in '\r\n\t"')
+    name = name.strip()
+    if not name or name in (".", ".."):
+        name = default
+    return name[:200]
+
+
 async def email_file(src_message: types.Message, sender: SenderInfo, recipient: str) -> None:
     if src_message.content_type == "photo":
         file = src_message.photo[-1]
-        ext = ".jpg"
+        display_name = f"photo_{datetime.now():%Y%m%d_%H%M%S}.jpg"
     elif src_message.content_type == "document":
         file = src_message.document
-        ext = Path(file.file_name or "file.bin").suffix
+        display_name = safe_attachment_name(file.file_name)
     else:
         raise ValueError("Unsupported content type for file sending")
 
     if file.file_size and file.file_size > MAX_FILE_SIZE:
         raise FileTooLarge()
 
+    ext = Path(display_name).suffix or ".bin"
     file_path = Path(tempfile.gettempdir()) / f"{file.file_id}{ext}"
     file_path.parent.mkdir(exist_ok=True, parents=True)
     try:
         await bot.download(file, destination=file_path)
-        email = create_email_template(sender, file_path.name, is_file=True, recipient=recipient)
+        email = create_email_template(sender, display_name, is_file=True, recipient=recipient)
         await send_email(
             subject=f"📎 Файл от {one_line(sender['name'])}",
             message=email,
-            attachment_path=str(file_path)
+            attachment_path=str(file_path),
+            attachment_name=display_name
         )
     finally:
         with suppress(Exception):

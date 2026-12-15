@@ -211,3 +211,89 @@ def test_handle_mail_caption_on_document(monkeypatch):
     assert calls[0][0] is doc
     assert calls[0][1] == "other@example.com"
     assert "✅" in doc.replies[-1]
+
+
+def test_safe_attachment_name():
+    assert main.safe_attachment_name("Договор №1 за 2026.pdf") == "Договор №1 за 2026.pdf"
+    assert main.safe_attachment_name("C:\\Users\\x\\Отчёт (финал).docx") == "Отчёт (финал).docx"
+    assert main.safe_attachment_name("../../etc/passwd") == "passwd"
+    assert main.safe_attachment_name('bad\r\nname"file.txt') == "badnamefile.txt"
+    assert main.safe_attachment_name(None) == "file.bin"
+    assert main.safe_attachment_name("..") == "file.bin"
+
+
+def test_email_file_preserves_document_name(monkeypatch, tmp_path):
+    captured = {}
+
+    async def fake_download(file, destination):
+        destination.write_bytes(b"pdf-data")
+
+    async def fake_send(subject, message, attachment_path=None, attachment_name=None):
+        captured["name"] = attachment_name
+        captured["path"] = Path(attachment_path)
+        captured["body"] = message.get_payload()[0].get_payload(decode=True).decode("utf-8")
+
+    monkeypatch.setattr(main, "bot", types.SimpleNamespace(download=fake_download))
+    monkeypatch.setattr(main, "send_email", fake_send)
+    monkeypatch.setattr(main.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    doc_msg = types.SimpleNamespace(
+        content_type="document",
+        document=types.SimpleNamespace(file_id="FILEID123", file_size=8, file_name="Счёт №42.pdf"),
+    )
+    asyncio.run(main.email_file(doc_msg, {"name": "T", "username": "t"}, "to@example.com"))
+
+    assert captured["name"] == "Счёт №42.pdf"
+    assert "Счёт №42.pdf" in captured["body"]
+    assert captured["name"] == "Счёт №42.pdf"
+    assert not captured["path"].exists()  # temp file removed in finally
+
+
+def test_email_file_photo_gets_readable_name(monkeypatch, tmp_path):
+    captured = {}
+
+    async def fake_download(file, destination):
+        destination.write_bytes(b"jpg-data")
+
+    async def fake_send(subject, message, attachment_path=None, attachment_name=None):
+        captured["name"] = attachment_name
+
+    monkeypatch.setattr(main, "bot", types.SimpleNamespace(download=fake_download))
+    monkeypatch.setattr(main, "send_email", fake_send)
+    monkeypatch.setattr(main.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    photo_msg = types.SimpleNamespace(
+        content_type="photo",
+        photo=[types.SimpleNamespace(file_id="PHOTOID123", file_size=8)],
+    )
+    asyncio.run(main.email_file(photo_msg, {"name": "T", "username": "t"}, "to@example.com"))
+
+    assert captured["name"].startswith("photo_") and captured["name"].endswith(".jpg")
+    assert "PHOTOID123" not in captured["name"]
+
+
+def test_send_email_uses_original_attachment_name(monkeypatch, tmp_path):
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *exc):
+            return False
+        async def login(self, user, password):
+            pass
+        async def send_message(self, message):
+            sent.append(message)
+
+    monkeypatch.setattr(main.aiosmtplib, "SMTP", FakeSMTP)
+
+    tmp_file = tmp_path / "BQACAgIAAxkBAAICnWshKDN0k2BUuRoLhyugDyMQzquGAAJ9sAACaGcRScfT_rguuqZIPQQ.pdf"
+    tmp_file.write_bytes(b"data")
+    msg = main.create_email_template({"name": "T", "username": "t"}, "file", is_file=True)
+    asyncio.run(main.send_email("Тема", msg, attachment_path=str(tmp_file), attachment_name="Договор №1.pdf"))
+
+    attachment = sent[0].get_payload()[-1]
+    assert attachment.get_filename() == "Договор №1.pdf"
+    assert "BQACAgIA" not in attachment.get("Content-Disposition", "")
