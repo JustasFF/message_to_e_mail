@@ -174,7 +174,7 @@ async def send_email(subject: str, message: MIMEMultipart, attachment_path: str 
             await smtp.send_message(message)
         logger.info(f"Email sent: {subject}")
     except Exception as e:
-        logger.error(f"Email sending failed: {e}")
+        logger.error(f"Email sending failed: {e}", exc_info=True)
         raise
 
 
@@ -198,7 +198,7 @@ async def handle_text(message: types.Message):
         )
         await message.reply("✅ Сообщение отправлено на email!")
     except Exception as e:
-        logger.error(f"Text handling error: {e}")
+        logger.error(f"Text handling error: {e}", exc_info=True)
         await message.reply("❌ Не удалось отправить сообщение")
 
 
@@ -245,7 +245,7 @@ async def handle_files(message: types.Message):
 
         await message.reply("✅ Файл успешно отправлен на email!")
     except Exception as e:
-        logger.error(f"File handling error: {e}")
+        logger.error(f"File handling error: {e}", exc_info=True)
         await message.reply("❌ Произошла ошибка при отправке файла")
     finally:
         with suppress(Exception):
