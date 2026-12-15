@@ -16,7 +16,6 @@ from email import encoders
 from email.utils import formatdate
 import aiosmtplib
 from typing import TypedDict
-from collections import defaultdict
 from time import time
 from contextlib import suppress
 
@@ -91,7 +90,8 @@ dp = Dispatcher()
 security_filter = SecurityFilter(CONFIG["ALLOWED_USERS"])
 
 # Anti-flood лог
-user_message_log = defaultdict(list)
+RATE_LOG_MAX_KEYS = 1000
+user_message_log: dict[int, list[float]] = {}
 
 
 async def is_allowed_to_send(user_id: int) -> bool:
@@ -99,12 +99,23 @@ async def is_allowed_to_send(user_id: int) -> bool:
     interval = CONFIG["RATE_LIMIT"]["INTERVAL"]
     limit = CONFIG["RATE_LIMIT"]["MESSAGES"]
 
-    logs = [t for t in user_message_log[user_id] if now - t < interval]
-    user_message_log[user_id] = logs
+    logs = [t for t in user_message_log.get(user_id, []) if now - t < interval]
+
+    if len(user_message_log) > RATE_LOG_MAX_KEYS:
+        stale = [uid for uid, stamps in user_message_log.items()
+                 if not stamps or now - stamps[-1] >= interval]
+        for uid in stale:
+            user_message_log.pop(uid, None)
 
     if len(logs) < limit:
         logs.append(now)
+        user_message_log[user_id] = logs
         return True
+
+    if logs:
+        user_message_log[user_id] = logs
+    else:
+        user_message_log.pop(user_id, None)
     return False
 
 
