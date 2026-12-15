@@ -13,6 +13,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email import encoders
+from email.utils import formatdate
 import aiosmtplib
 from typing import TypedDict
 from collections import defaultdict
@@ -116,7 +117,7 @@ def create_email_template(sender: SenderInfo, content: str, is_file: bool = Fals
     message = MIMEMultipart()
     message["From"] = f'Telegram Bot <{CONFIG["SMTP"]["USER"]}>'
     message["To"] = CONFIG["SMTP"]["RECEIVER"]
-    message["Date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    message["Date"] = formatdate(localtime=True)
 
     safe_name = html.escape(sender["name"] or "")
     safe_username = html.escape(sender["username"] or "")
