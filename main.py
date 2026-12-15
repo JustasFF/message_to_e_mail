@@ -235,6 +235,14 @@ async def handle_files(message: types.Message):
                 file_path.unlink()
 
 
+@dp.message(security_filter)
+async def handle_unsupported(message: types.Message):
+    await message.reply(
+        "⚠️ Этот тип сообщений не поддерживается.\n"
+        "Отправьте текст, фото или документ."
+    )
+
+
 @dp.message()
 async def handle_unauthorized(message: types.Message):
     await message.reply(
