@@ -39,6 +39,9 @@ class SecurityFilter(Filter):
         self.allowed_users = allowed_users
 
     async def __call__(self, message: Message) -> bool:
+        if message.from_user is None:
+            logger.warning("Message without from_user ignored (channel post or anonymous admin)")
+            return False
         if message.from_user.id not in self.allowed_users:
             logger.warning(f"Unauthorized access attempt from {message.from_user.id}")
             return False
@@ -245,6 +248,9 @@ async def handle_unsupported(message: types.Message):
 
 @dp.message()
 async def handle_unauthorized(message: types.Message):
+    if message.from_user is None:
+        await message.reply("⛔️ Доступ запрещен")
+        return
     await message.reply(
         "⛔️ Доступ запрещен\n\n"
         f"Ваш ID: {message.from_user.id}\n"
