@@ -103,6 +103,11 @@ async def is_allowed_to_send(user_id: int) -> bool:
     return False
 
 
+def one_line(text: str | None) -> str:
+    """Collapse line breaks and extra spaces so text is safe for e-mail headers."""
+    return " ".join((text or "").split())
+
+
 def create_email_template(sender: SenderInfo, content: str, is_file: bool = False) -> MIMEMultipart:
     message = MIMEMultipart()
     message["From"] = f'Telegram Bot <{CONFIG["SMTP"]["USER"]}>'
@@ -182,7 +187,7 @@ async def handle_text(message: types.Message):
 
     try:
         await send_email(
-            subject=f"💬 Сообщение от {sender['name']}",
+            subject=f"💬 Сообщение от {one_line(sender['name'])}",
             message=email
         )
         await message.reply("✅ Сообщение отправлено на email!")
@@ -223,7 +228,7 @@ async def handle_files(message: types.Message):
         )
 
         await send_email(
-            subject=f"📎 Файл от {sender['name']}",
+            subject=f"📎 Файл от {one_line(sender['name'])}",
             message=email,
             attachment_path=str(file_path)
         )
