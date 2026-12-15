@@ -1,6 +1,7 @@
 import os
 import asyncio
 import logging
+import html
 from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -105,7 +106,12 @@ def create_email_template(sender: SenderInfo, content: str, is_file: bool = Fals
     message["To"] = CONFIG["SMTP"]["RECEIVER"]
     message["Date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    html = f"""
+    safe_name = html.escape(sender["name"] or "")
+    safe_username = html.escape(sender["username"] or "")
+    username_part = f" (@{safe_username})" if safe_username else ""
+    safe_content = html.escape(content or "")
+
+    html_body = f"""
     <html>
         <head>
             <style>
@@ -118,11 +124,11 @@ def create_email_template(sender: SenderInfo, content: str, is_file: bool = Fals
         <body>
             <div class="header">
                 <h2>📨 Новое сообщение из Telegram</h2>
-                <p><strong>От:</strong> {sender['name']} (@{sender['username']})</p>
+                <p><strong>От:</strong> {safe_name}{username_part}</p>
                 <p><strong>Время:</strong> {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>
             </div>
             <div class="content">
-                {f'<p>📎 Прикрепленный файл: <strong>{content}</strong></p>' if is_file else content}
+                {f'<p>📎 Прикрепленный файл: <strong>{safe_content}</strong></p>' if is_file else safe_content}
             </div>
             <div class="footer">
                 <p>Это сообщение было отправлено автоматически.</p>
@@ -130,7 +136,7 @@ def create_email_template(sender: SenderInfo, content: str, is_file: bool = Fals
         </body>
     </html>
     """
-    message.attach(MIMEText(html, "html"))
+    message.attach(MIMEText(html_body, "html"))
     return message
 
 
