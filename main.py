@@ -2,6 +2,7 @@ import os
 import asyncio
 import logging
 import html
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -223,7 +224,7 @@ async def handle_files(message: types.Message):
             await message.reply("❌ Файл больше 20 МБ — Telegram не даёт скачать такой файл боту.")
             return
 
-        file_path = Path(f"/tmp/{file.file_id}{ext}")
+        file_path = Path(tempfile.gettempdir()) / f"{file.file_id}{ext}"
         file_path.parent.mkdir(exist_ok=True, parents=True)
 
         await bot.download(file, destination=file_path)
