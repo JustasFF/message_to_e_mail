@@ -259,14 +259,14 @@ async def email_file(src_message: types.Message, sender: SenderInfo, recipient: 
                 file_path.unlink()
 
 
-@dp.message(security_filter, F.text.regexp(r"^/mail(?:@\w+)?(?:\s|$)"))
+@dp.message(security_filter, F.text.regexp(r"^/mail(?:@\w+)?(?:\s|$)") | F.caption.regexp(r"^/mail(?:@\w+)?(?:\s|$)"))
 async def handle_mail(message: types.Message):
     sender = {
         "name": message.from_user.full_name,
         "username": message.from_user.username
     }
 
-    recipient, body = parse_mail_command(message.text or "")
+    recipient, body = parse_mail_command(message.text or message.caption or "")
     if not is_valid_recipient(recipient):
         await message.reply("❌ Укажите корректный адрес: /mail адрес@example.com [текст]")
         return
@@ -279,6 +279,17 @@ async def handle_mail(message: types.Message):
 
     src = message.reply_to_message
     if src is None:
+        if message.content_type in ("photo", "document"):
+            try:
+                await email_file(message, sender, recipient)
+                await message.reply(f"✅ Файл отправлен на {recipient}!")
+            except FileTooLarge:
+                await message.reply("❌ Файл больше 20 МБ — Telegram не даёт скачать такой файл боту.")
+            except Exception as e:
+                logger.error(f"Mail command error: {e}", exc_info=True)
+                await message.reply("❌ Не удалось отправить сообщение")
+            return
+
         if not body:
             await message.reply(
                 "❌ Напишите текст после адреса или ответьте командой /mail "

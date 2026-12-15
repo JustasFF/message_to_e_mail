@@ -107,11 +107,12 @@ def test_allowed_recipient_list(monkeypatch):
 
 
 class FakeMessage:
-    def __init__(self, text, from_user, reply_to_message=None, content_type="text"):
+    def __init__(self, text, from_user, reply_to_message=None, content_type="text", caption=None):
         self.text = text
         self.from_user = from_user
         self.reply_to_message = reply_to_message
         self.content_type = content_type
+        self.caption = caption
         self.replies = []
 
     async def reply(self, text):
@@ -169,3 +170,44 @@ def test_handle_mail_rejects_bad_and_not_allowed(monkeypatch, ):
     blocked = FakeMessage("/mail other@example.com текст", fake_sender())
     asyncio.run(main.handle_mail(blocked))
     assert "ALLOWED_RECIPIENTS" in blocked.replies[-1]
+
+
+def test_mail_filter_matches_caption():
+    from aiogram import F
+
+    flt = (F.text.regexp(r"^/mail(?:@\w+)?(?:\s|$)")
+           | F.caption.regexp(r"^/mail(?:@\w+)?(?:\s|$)"))
+
+    def match(msg):
+        result = flt.resolve(msg)
+        if asyncio.iscoroutine(result):
+            result = asyncio.run(result)
+        return bool(result)
+
+    assert match(types.SimpleNamespace(text="/mail a@b.co", caption=None))
+    assert match(types.SimpleNamespace(text=None, caption="/mail a@b.co"))
+    assert not match(types.SimpleNamespace(text=None, caption="просто подпись"))
+    assert not match(types.SimpleNamespace(text=None, caption=None))
+
+
+def test_handle_mail_caption_on_document(monkeypatch):
+    calls = []
+
+    async def fake_email_file(src_message, sender, recipient):
+        calls.append((src_message, recipient))
+
+    async def fake_send(*a, **k):
+        raise AssertionError("send_email must not be called")
+
+    monkeypatch.setattr(main, "email_file", fake_email_file)
+    monkeypatch.setattr(main, "send_email", fake_send)
+    monkeypatch.setattr(main, "user_message_log", {})
+
+    doc = FakeMessage(None, fake_sender(), content_type="document",
+                      caption="/mail other@example.com")
+    asyncio.run(main.handle_mail(doc))
+
+    assert len(calls) == 1
+    assert calls[0][0] is doc
+    assert calls[0][1] == "other@example.com"
+    assert "✅" in doc.replies[-1]
